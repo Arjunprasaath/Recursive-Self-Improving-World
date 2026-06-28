@@ -1,0 +1,57 @@
+"""Pydantic schemas used to validate LLM JSON outputs before they become internal models."""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, Field, field_validator
+from typing import Any
+
+
+class ArtifactSpecSchema(BaseModel):
+    type: str
+    params: dict[str, Any]
+    purpose: str
+
+
+class WorldSpecSchema(BaseModel):
+    template_id: str
+    world_version: int = Field(ge=0)
+    difficulty_level: int = Field(ge=0)
+    curriculum_goal: str
+    artifacts: list[ArtifactSpecSchema]
+    success_criteria: dict[str, float] = {}
+    rationale: str = ""
+
+    @field_validator("artifacts")
+    @classmethod
+    def at_least_one_artifact(cls, v: list) -> list:
+        if not v:
+            raise ValueError("world spec must include at least one artifact")
+        return v
+
+
+class WalkingEvalSchema(BaseModel):
+    success_rate: float = Field(ge=0.0, le=1.0)
+    stability_score: float = Field(ge=0.0, le=1.0)
+    fall_rate: float = Field(ge=0.0, le=1.0)
+    forward_distance: float = Field(ge=0.0)
+    failure_modes: list[str] = []
+    gemini_visual_summary: str = ""
+    promotion_recommendation: str = "hold"
+    confidence: float = Field(default=0.7, ge=0.0, le=1.0)
+
+
+class PickupEvalSchema(BaseModel):
+    success_rate: float = Field(ge=0.0, le=1.0)
+    grasp_rate: float = Field(ge=0.0, le=1.0)
+    placement_accuracy: float = Field(ge=0.0, le=1.0)
+    mean_reward: float = 0.0
+    failure_modes: list[str] = []
+    gemini_visual_summary: str = ""
+    promotion_recommendation: str = "hold"
+    confidence: float = Field(default=0.7, ge=0.0, le=1.0)
+
+
+class LessonSchema(BaseModel):
+    lesson_type: str
+    lesson_text: str
+    confidence: float = Field(ge=0.0, le=1.0)

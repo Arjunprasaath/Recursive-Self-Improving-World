@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+
+[project]
+name = "rsiw"
+version = "0.2.0"
+description = "Recursive Self-Improving Worlds — generalized RL curriculum with Gemini"
+requires-python = ">=3.11"
+dependencies = [
+    "google-genai>=1.0",
+    "pymongo>=4.6",
+    "stable-baselines3[extra]>=2.3",
+    "gymnasium[mujoco]>=1.0",
+    "gymnasium-robotics>=1.2",
+    "mujoco>=3.1",
+    "numpy>=1.26",
+    "pillow>=10.0",
+    "pydantic>=2.5",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "pytest-mock>=3.12"]
+
+[project.scripts]
+rsiw = "rsiw.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["rsiw*"]
