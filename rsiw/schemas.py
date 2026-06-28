@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import Any
 
 
@@ -21,12 +21,16 @@ class WorldSpecSchema(BaseModel):
     success_criteria: dict[str, float] = {}
     rationale: str = ""
 
-    @field_validator("artifacts")
-    @classmethod
-    def at_least_one_artifact(cls, v: list) -> list:
-        if not v:
+    @model_validator(mode="after")
+    def at_least_one_artifact(self) -> "WorldSpecSchema":
+        # Walking difficulty-0 legitimately has no terrain artifacts — the
+        # default MuJoCo floor provides the flat surface.
+        is_flat_walking = (
+            self.template_id == "walking" and self.difficulty_level == 0
+        )
+        if not self.artifacts and not is_flat_walking:
             raise ValueError("world spec must include at least one artifact")
-        return v
+        return self
 
 
 class WalkingEvalSchema(BaseModel):

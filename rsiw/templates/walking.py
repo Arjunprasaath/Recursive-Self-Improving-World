@@ -32,7 +32,7 @@ WALKING_TEMPLATE = TaskTemplate(
                 "Small control penalty: reward_ctrl * 0.5. "
                 "No stability bonus needed — flat terrain has no fall risk."
             ),
-            world_hint="flat_patch only — no obstacles",
+            world_hint="no artifacts — default flat floor only",
             advancement_metric="forward_distance",
             advancement_threshold=1.5,
         ),

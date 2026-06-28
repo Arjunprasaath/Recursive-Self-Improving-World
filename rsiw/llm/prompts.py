@@ -88,7 +88,7 @@ Return a single JSON object matching this schema exactly:
 Rules:
 - Match difficulty to the curriculum goal.
 - For walking: there are exactly 3 levels (0/1/2):
-  * Level 0: flat_patch only — basic flat ground.
+  * Level 0: no artifacts — the default flat floor is sufficient.
   * Level 1: bumpy_patch (stones) — length >= 8, amplitude 0.02-0.04, placed on forward path near spawn.
   * Level 2: ramp (slopes) — one or two ramps, height 0.15-0.25, placed close to spawn on forward path.
 - For walking: place terrain artifacts close to spawn (starting x in [0.5, 2.0]).

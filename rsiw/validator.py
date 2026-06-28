@@ -120,7 +120,11 @@ def validate_world(template: TaskTemplate, world_spec: WorldSpec, built_path: st
     suggestions: list[str] = []
 
     # Stage 1: schema
-    if not world_spec.artifacts:
+    # Walking difficulty-0 uses only MuJoCo's built-in floor — no artifacts needed.
+    is_flat_walking = (
+        world_spec.template_id == "walking" and world_spec.difficulty_level == 0
+    )
+    if not world_spec.artifacts and not is_flat_walking:
         errors.append("World spec has no artifacts")
         suggestions.append("Add at least one artifact to the world spec.")
         return _report("world_schema", errors, warnings, suggestions)

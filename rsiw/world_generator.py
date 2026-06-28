@@ -127,7 +127,8 @@ class WorldGenerator:
     def _walking_artifacts(difficulty_level: int) -> list[ArtifactSpec]:
         levels = [
             # Level 0: flat terrain — learn basic forward gait
-            [ArtifactSpec("flat_patch", {"length": 10.0}, "flat ground for learning basic gait")],
+            # No artifacts needed; MuJoCo's default floor provides the flat surface.
+            [],
             # Level 1: stones/bumps — navigate uneven terrain
             [
                 ArtifactSpec("flat_patch", {"length": 2.0}, "short lead-in before stones"),

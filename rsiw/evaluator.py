@@ -32,7 +32,7 @@ except ImportError:
 
 log = logging.getLogger(__name__)
 
-_HIGH_REWARD_THRESHOLD = 5000.0
+_HIGH_REWARD_THRESHOLD = 3000.0
 _MIN_VIDEO_DURATION_S = 2.0   # only surface videos longer than this
 
 
