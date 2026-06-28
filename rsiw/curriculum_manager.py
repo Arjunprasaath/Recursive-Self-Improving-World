@@ -21,7 +21,8 @@ def _check_scalar_thresholds(evaluation: EvaluationReport, template: TaskTemplat
     fall_ok = metrics.get("fall_rate", 1.0) <= thresholds.get("max_fall_rate", 0.5)
     forward_ok = metrics.get("forward_distance", 0.0) >= 0.5
     mean_reward_ok = metrics.get("mean_reward", 0.0) > 0.5
-    return success_ok and stability_ok and fall_ok and forward_ok and mean_reward_ok
+    best_ep_ok = not metrics.get("best_episode_fell", False)
+    return success_ok and stability_ok and fall_ok and forward_ok and mean_reward_ok and best_ep_ok
 
 
 def _is_bad_performance(evaluation: EvaluationReport, template: TaskTemplate) -> bool:

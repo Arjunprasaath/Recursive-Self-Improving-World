@@ -1,21 +1,22 @@
-"""Real PPO trainer using Stable-Baselines3 + Gymnasium/MuJoCo."""
+"""SAC trainer using Stable-Baselines3 + Gymnasium/MuJoCo."""
 
 from __future__ import annotations
 
 import logging
-import os
 from pathlib import Path
 
 from .config import Settings
+from .events import bus as _bus
 from .models import TrainingResult, WorldSpec, RewardSpec, new_id
 from .templates import TaskTemplate
 
 try:
-    from stable_baselines3 import PPO
-    from stable_baselines3.common.callbacks import EvalCallback, StopTrainingOnNoModelImprovement
+    from stable_baselines3 import SAC
+    from stable_baselines3.common.callbacks import EvalCallback, BaseCallback as _BaseCallback
     HAS_SB3 = True
 except ImportError:
     HAS_SB3 = False
+    _BaseCallback = object  # type: ignore[assignment,misc]
 
 log = logging.getLogger(__name__)
 
@@ -26,9 +27,8 @@ def _require_sb3() -> None:
 
 
 def _resolve_device(device_raw: str) -> str:
-    """Map cpu/gpu/auto setting to a valid SB3 device string."""
     mode = (device_raw or "auto").strip().lower()
-    if mode in {"cpu"}:
+    if mode == "cpu":
         return "cpu"
     if mode in {"gpu", "cuda"}:
         try:
@@ -39,6 +39,38 @@ def _resolve_device(device_raw: str) -> str:
     return "auto"
 
 
+class _ProgressCallback(_BaseCallback):  # type: ignore[misc]
+    """Emits training_progress events every `emit_every` steps."""
+
+    def __init__(self, total_timesteps: int, gen_num: int, difficulty_level: int,
+                 emit_every: int = 2000) -> None:
+        super().__init__(verbose=0)
+        self.total_timesteps = total_timesteps
+        self.gen_num = gen_num
+        self.difficulty_level = difficulty_level
+        self.emit_every = emit_every
+        self._last_emitted = 0
+
+    def _on_step(self) -> bool:
+        step = self.num_timesteps
+        if step - self._last_emitted >= self.emit_every:
+            self._last_emitted = step
+            # Try to get mean reward from the eval callback if present
+            mean_reward = 0.0
+            for cb in (self.parent.callbacks if self.parent else []):
+                if hasattr(cb, "last_mean_reward"):
+                    mean_reward = float(cb.last_mean_reward or 0.0)
+                    break
+            _bus.emit_training_progress(
+                gen=self.gen_num,
+                difficulty=self.difficulty_level,
+                timestep=step,
+                total_timesteps=self.total_timesteps,
+                mean_reward=mean_reward,
+            )
+        return True
+
+
 def train_policy(
     template: TaskTemplate,
     world_spec: WorldSpec,
@@ -46,6 +78,8 @@ def train_policy(
     built_world_path: str,
     settings: Settings,
     checkpoint_in: str | None = None,
+    gen_num: int = 0,
+    difficulty_level: int = 0,
 ) -> TrainingResult:
     _require_sb3()
     device = _resolve_device(settings.ppo_device)
@@ -56,42 +90,47 @@ def train_policy(
     log_dir.mkdir(parents=True, exist_ok=True)
 
     from stable_baselines3.common.monitor import Monitor  # noqa: PLC0415
+    from stable_baselines3.common.callbacks import CallbackList  # noqa: PLC0415
 
+    # SAC is off-policy and works best with a single env (replay buffer collects experience)
     if template.template_id == "walking":
-        from .envs.walking_env import make_walking_envs, make_walking_eval_env  # noqa: PLC0415
+        from .envs.walking_env import make_walking_eval_env  # noqa: PLC0415
+        from .envs.walking_env import make_walking_envs  # noqa: PLC0415
         train_env = make_walking_envs(
             xml_path=built_world_path,
             reward_code=reward_spec.code,
-            n_envs=settings.ppo_n_envs,
-            obs_mode=settings.obs_mode,
+            n_envs=1,
         )
         eval_env = Monitor(make_walking_eval_env(
             xml_path=built_world_path,
             reward_code=reward_spec.code,
-            obs_mode=settings.obs_mode,
         ))
     else:
         from .envs.pickup_env import make_pickup_envs, make_pickup_eval_env  # noqa: PLC0415
         train_env = make_pickup_envs(
             config_path=built_world_path,
             reward_code=reward_spec.code,
-            n_envs=settings.ppo_n_envs,
+            n_envs=1,
         )
         eval_env = Monitor(make_pickup_eval_env(
             config_path=built_world_path,
             reward_code=reward_spec.code,
         ))
 
-    policy_name = "CnnPolicy" if (template.template_id == "walking" and settings.obs_mode == "image") else "MlpPolicy"
-    policy_kwargs = {} if policy_name == "CnnPolicy" else dict(net_arch=[256, 256])
+    policy_kwargs = dict(net_arch=[256, 256])
 
     if checkpoint_in and Path(checkpoint_in + ".zip").exists():
-        model = PPO.load(checkpoint_in, env=train_env, device=device, tensorboard_log=str(log_dir))
+        model = SAC.load(checkpoint_in, env=train_env, device=device, tensorboard_log=str(log_dir))
     else:
-        model = PPO(
-            policy_name, train_env,
-            n_steps=2048, batch_size=64, n_epochs=10,
-            gamma=0.99, gae_lambda=0.95, clip_range=0.2, ent_coef=0.01,
+        model = SAC(
+            "MlpPolicy", train_env,
+            learning_rate=3e-4,
+            buffer_size=300_000,
+            learning_starts=1000,
+            batch_size=4096,
+            tau=0.005,
+            gamma=0.99,
+            ent_coef="auto",
             verbose=0,
             device=device,
             tensorboard_log=str(log_dir),
@@ -108,9 +147,16 @@ def train_policy(
         verbose=0,
     )
 
+    progress_callback = _ProgressCallback(
+        total_timesteps=settings.ppo_total_timesteps,
+        gen_num=gen_num,
+        difficulty_level=difficulty_level,
+        emit_every=max(500, settings.ppo_total_timesteps // 50),
+    )
+
     model.learn(
         total_timesteps=settings.ppo_total_timesteps,
-        callback=eval_callback,
+        callback=CallbackList([eval_callback, progress_callback]),
         progress_bar=True,
         reset_num_timesteps=checkpoint_in is None,
     )
@@ -124,11 +170,21 @@ def train_policy(
     eval_env.close()
 
     mean_reward = float(eval_callback.last_mean_reward) if hasattr(eval_callback, "last_mean_reward") else 0.0
+
+    # Emit final progress at 100%
+    _bus.emit_training_progress(
+        gen=gen_num,
+        difficulty=difficulty_level,
+        timestep=settings.ppo_total_timesteps,
+        total_timesteps=settings.ppo_total_timesteps,
+        mean_reward=mean_reward,
+    )
+
     return TrainingResult(
         training_run_id=run_id,
         checkpoint_in=checkpoint_in,
         checkpoint_out=checkpoint_out,
         timesteps=settings.ppo_total_timesteps,
         metrics={"mean_reward": mean_reward},
-        backend="stable_baselines3_ppo",
+        backend="stable_baselines3_sac",
     )

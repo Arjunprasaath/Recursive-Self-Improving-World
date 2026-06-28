@@ -91,6 +91,11 @@ def validate_reward(template: TaskTemplate, reward_spec: RewardSpec) -> Validati
             errors.append("Walking reward missing control-effort penalty term")
             suggestions.append("Add control penalty term using reward_ctrl.")
 
+        has_topple_penalty = "is_healthy" in code_lower or "topple" in code_lower
+        if not has_topple_penalty:
+            warnings.append("Walking reward should include a topple penalty via info.get('is_healthy')")
+            suggestions.append("Add: topple_penalty = -10.0 if not info.get('is_healthy', True) else 0.0")
+
         has_named_total = "total_reward" in code_lower
         if not has_named_total:
             warnings.append("Reward function does not define an explicit total_reward component")
@@ -229,60 +234,25 @@ def _check_walking_feasibility(
     warnings: list[str],
     suggestions: list[str],
 ) -> None:
-    # Enforce visible/physical world progression after initial generation.
-    if world_spec.world_version > 0:
-        only_flat = all(a.type == "flat_patch" for a in world_spec.artifacts)
-        if only_flat:
-            errors.append(
-                "Walking world lacks progression: world_version > 0 cannot be flat_patch-only"
-            )
-            suggestions.append(
-                "Add at least one non-flat artifact (bumpy_patch/ramp/step/stairs/narrow_passage/gap)."
-            )
-        # Require at least one *significant* terrain change, not tiny/local noise.
-        significant = False
-        for a in world_spec.artifacts:
-            if a.type == "bumpy_patch":
-                if float(a.params.get("length", 0.0)) >= 8.0 and float(a.params.get("amplitude", 0.0)) >= 0.02:
-                    significant = True
-            elif a.type == "ramp":
-                if float(a.params.get("length", 0.0)) >= 2.0 and float(a.params.get("height", 0.0)) >= 0.12:
-                    significant = True
-            elif a.type == "stairs":
-                if int(a.params.get("count", 0)) >= 3 and float(a.params.get("step_height", 0.0)) >= 0.025:
-                    significant = True
-            elif a.type == "gap":
-                if float(a.params.get("width", 0.0)) >= 0.20:
-                    significant = True
-        if not significant:
-            errors.append(
-                "Walking world progression is too small; requires at least one significant terrain artifact."
-            )
-            suggestions.append(
-                "Use larger artifacts (e.g., bumpy_patch length>=8 amplitude>=0.02, ramp height>=0.12)."
-            )
+    diff = world_spec.difficulty_level
+
+    # Level 1 must have bumpy_patch (stones)
+    if diff == 1 and not any(a.type == "bumpy_patch" for a in world_spec.artifacts):
+        errors.append("Level 1 (stones) requires at least one bumpy_patch artifact")
+        suggestions.append("Add a bumpy_patch with length >= 8 and amplitude 0.02-0.04.")
+
+    # Level 2 must have ramp (slopes)
+    if diff >= 2 and not any(a.type == "ramp" for a in world_spec.artifacts):
+        errors.append("Level 2 (slopes) requires at least one ramp artifact")
+        suggestions.append("Add a ramp with length 2-4 and height 0.15-0.25.")
 
     for art in world_spec.artifacts:
         if art.type == "ramp":
-            height = art.params.get("height", 0.2)
-            length = art.params.get("length", 2.0)
-            if length > 0:
-                grade = height / length
-                if grade > 0.25:
-                    errors.append(f"Ramp grade {grade:.2f} > 0.25 — locomotion policy may not traverse")
-                    suggestions.append(f"Reduce ramp height to {length * 0.25:.2f} or increase length.")
-        elif art.type == "step":
-            if art.params.get("height", 0) > 0.1:
-                warnings.append(f"Step height {art.params['height']} is high; policy may struggle")
-        elif art.type == "stairs":
-            total = art.params.get("count", 3) * art.params.get("step_height", 0.04)
-            if total > 0.4:
-                errors.append(f"Total stair height {total:.2f}m exceeds safe limit (0.4m)")
-                suggestions.append("Reduce step count or step_height.")
-        elif art.type == "gap":
-            if art.params.get("width", 0.25) > 0.35:
-                errors.append("Gap width > 0.35m is likely uncrossable for current locomotion policy")
-                suggestions.append("Reduce gap width to <= 0.35m.")
+            height = float(art.params.get("height", 0.2))
+            length = float(art.params.get("length", 2.0))
+            if length > 0 and height / length > 0.25:
+                errors.append(f"Ramp grade {height / length:.2f} > 0.25 — too steep")
+                suggestions.append(f"Reduce ramp height to {length * 0.25:.2f} or increase length.")
 
 
 def _check_pickup_feasibility(

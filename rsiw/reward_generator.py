@@ -14,13 +14,11 @@ log = logging.getLogger(__name__)
 
 _WALKING_REWARD_V0 = """\
 def compute_reward(obs, info):
-    forward_vel = float(obs.get('x_velocity', obs.get('forward_reward', 0.0)))
-    z_height = float(obs.get('z_height', 0.5))
-    healthy = max(0.0, min(1.0, (z_height - 0.2) / 0.6))
-    raw = obs.get('obs', np.zeros(27))
-    raw = np.asarray(raw)
-    ctrl_cost = 0.5 * float(np.sum(np.square(raw[16:24]))) if len(raw) >= 24 else 0.0
-    return forward_vel - ctrl_cost + 0.5 * healthy
+    forward_term = 2.0 * float(obs.get('reward_forward', obs.get('x_velocity', 0.0)))
+    control_penalty = 0.5 * float(obs.get('reward_ctrl', 0.0))
+    topple_penalty = -10.0 if not info.get('is_healthy', True) else 0.0
+    total_reward = forward_term + control_penalty + topple_penalty
+    return float(total_reward)
 """
 
 _PICKUP_REWARD_V0 = """\

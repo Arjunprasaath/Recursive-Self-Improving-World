@@ -18,7 +18,6 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run Recursive Self-Improving Worlds.")
     parser.add_argument("--task", required=True, help="Task request, e.g. 'build a walking agent'")
     parser.add_argument("--device", choices=["auto", "cpu", "gpu"], help="PPO training device override")
-    parser.add_argument("--obs-mode", choices=["state", "image"], help="Observation mode for walking: state or image")
     parser.add_argument(
         "--max-generations",
         type=_positive_int,
@@ -27,8 +26,6 @@ def main() -> None:
     args = parser.parse_args()
     if args.device:
         os.environ["RSIW_PPO_DEVICE"] = args.device
-    if args.obs_mode:
-        os.environ["RSIW_OBS_MODE"] = args.obs_mode
     if args.max_generations is not None:
         os.environ["RSIW_MAX_WORLD_GENERATIONS"] = str(args.max_generations)
     result = run_task(args.task)

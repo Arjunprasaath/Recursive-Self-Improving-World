@@ -26,6 +26,7 @@ class TestTemplateSelection(unittest.TestCase):
 
     def test_template_has_artifact_bounds(self):
         from rsiw.templates import WALKING_TEMPLATE, PICKUP_TEMPLATE
+        self.assertIn("bumpy_patch", WALKING_TEMPLATE.artifact_bounds)
         self.assertIn("ramp", WALKING_TEMPLATE.artifact_bounds)
         self.assertIn("target_zone", PICKUP_TEMPLATE.artifact_bounds)
 
@@ -59,12 +60,12 @@ class TestWorldGeneratorHeuristic(unittest.TestCase):
 # ── Validator ─────────────────────────────────────────────────────────────────
 
 class TestValidator(unittest.TestCase):
-    def _walking_spec(self, artifacts=None):
+    def _walking_spec(self, artifacts=None, difficulty_level=1):
         from rsiw.models import ArtifactSpec, WorldSpec
         return WorldSpec(
-            template_id="walking", world_version=0, difficulty_level=1,
+            template_id="walking", world_version=0, difficulty_level=difficulty_level,
             curriculum_goal="walk", artifacts=artifacts or [
-                ArtifactSpec("ramp", {"length": 2.0, "height": 0.2}, "ramp")
+                ArtifactSpec("bumpy_patch", {"length": 10.0, "amplitude": 0.03}, "stones")
             ],
             success_criteria={},
         )
@@ -79,18 +80,25 @@ class TestValidator(unittest.TestCase):
         from rsiw.validator import validate_world
         from rsiw.models import ArtifactSpec
         from rsiw.templates import WALKING_TEMPLATE
-        spec = self._walking_spec([ArtifactSpec("ramp", {"length": 1.0, "height": 0.5}, "steep ramp")])
+        spec = self._walking_spec(
+            [ArtifactSpec("ramp", {"length": 1.0, "height": 0.35}, "steep ramp")],
+            difficulty_level=2,
+        )
         report = validate_world(WALKING_TEMPLATE, spec)
         self.assertFalse(report.is_valid)
-        self.assertTrue(any("grade" in e for e in report.errors))
+        self.assertTrue(any("steep" in e.lower() or "grade" in e.lower() for e in report.errors))
 
-    def test_invalid_gap_too_wide(self):
+    def test_level1_requires_bumpy_patch(self):
         from rsiw.validator import validate_world
         from rsiw.models import ArtifactSpec
         from rsiw.templates import WALKING_TEMPLATE
-        spec = self._walking_spec([ArtifactSpec("gap", {"width": 0.5}, "huge gap")])
+        spec = self._walking_spec(
+            [ArtifactSpec("flat_patch", {"length": 10.0}, "just flat")],
+            difficulty_level=1,
+        )
         report = validate_world(WALKING_TEMPLATE, spec)
         self.assertFalse(report.is_valid)
+        self.assertTrue(any("bumpy_patch" in e for e in report.errors))
 
     def test_pickup_missing_object_set(self):
         from rsiw.validator import validate_world

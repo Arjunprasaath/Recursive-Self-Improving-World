@@ -55,11 +55,8 @@ def _find_fetch_xml() -> Path | None:
 # ── Walking MJCF compiler ─────────────────────────────────────────────────────
 
 def _terrain_bodies(artifacts: list[ArtifactSpec]) -> list[ET.Element]:
-    """Build MuJoCo body elements for each terrain artifact."""
+    """Build MuJoCo body elements for walking terrain (flat_patch, bumpy_patch, ramp)."""
     bodies: list[ET.Element] = []
-    # Spawn/path alignment policy:
-    # - First challenge appears very close to spawn.
-    # - All primary obstacles are centered on agent forward path (y ~= 0).
     x_cursor = 0.6
 
     for art in artifacts:
@@ -76,7 +73,6 @@ def _terrain_bodies(artifacts: list[ArtifactSpec]) -> list[ET.Element]:
             import random
             rng = random.Random(42)
             for i in range(n_bumps):
-                # Keep bumps on the forward path: dense around centerline y=0.
                 bx = x_cursor + (i + 0.5) * (length / n_bumps)
                 by = rng.uniform(-0.2, 0.2)
                 r = rng.uniform(0.05, 0.12)
@@ -102,59 +98,6 @@ def _terrain_bodies(artifacts: list[ArtifactSpec]) -> list[ET.Element]:
                           rgba="0.7 0.5 0.5 1", contype="1", conaffinity="1")
             bodies.append(b)
             x_cursor += length
-
-        elif t == "step":
-            height = float(p.get("height", 0.04))
-            # Keep steps near the current progression point, even if LLM emits large absolute x_pos.
-            requested_x = float(p.get("x_pos", x_cursor))
-            x_pos = min(max(requested_x, x_cursor), x_cursor + 2.0)
-            b = ET.Element("body", name=f"step_{len(bodies)}",
-                           pos=f"{x_pos:.3f} 0 {height / 2:.3f}")
-            ET.SubElement(b, "geom", type="box",
-                          size=f"0.5 2.0 {height / 2:.3f}",
-                          rgba="0.6 0.6 0.85 1", contype="1", conaffinity="1")
-            bodies.append(b)
-            x_cursor = x_pos + 1.0
-
-        elif t == "stairs":
-            n_steps = int(p.get("count", 3))
-            step_height = float(p.get("step_height", 0.04))
-            step_depth = float(p.get("step_depth", 0.4))
-            for i in range(n_steps):
-                bx = x_cursor + i * step_depth + step_depth / 2
-                h = (i + 1) * step_height
-                b = ET.Element("body", name=f"stair_{len(bodies)}_{i}",
-                               pos=f"{bx:.3f} 0 {h / 2:.3f}")
-                ET.SubElement(b, "geom", type="box",
-                              size=f"{step_depth / 2:.3f} 2.0 {h / 2:.3f}",
-                              rgba="0.55 0.65 0.8 1", contype="1", conaffinity="1")
-                bodies.append(b)
-            x_cursor += n_steps * step_depth
-
-        elif t == "narrow_passage":
-            width = float(p.get("width", 0.9))
-            length = float(p.get("length", 2.0))
-            wall_y = width / 2 + 0.25
-            for side, sy in [("L", wall_y), ("R", -wall_y)]:
-                b = ET.Element("body", name=f"wall_{len(bodies)}_{side}",
-                               pos=f"{x_cursor + length / 2:.3f} {sy:.3f} 0.3")
-                ET.SubElement(b, "geom", type="box",
-                              size=f"{length / 2:.3f} 0.25 0.3",
-                              rgba="0.5 0.7 0.5 1", contype="1", conaffinity="1")
-                bodies.append(b)
-            x_cursor += length
-
-        elif t == "gap":
-            gap_width = float(p.get("width", 0.25))
-            platform_h = 0.05
-            for side, bx in [("pre", x_cursor - 0.5), ("post", x_cursor + gap_width + 0.5)]:
-                b = ET.Element("body", name=f"gap_{len(bodies)}_{side}",
-                               pos=f"{bx:.3f} 0 {platform_h / 2:.3f}")
-                ET.SubElement(b, "geom", type="box",
-                              size=f"0.5 2.0 {platform_h / 2:.3f}",
-                              rgba="0.8 0.6 0.4 1", contype="1", conaffinity="1")
-                bodies.append(b)
-            x_cursor += gap_width + 1.0
 
     return bodies
 

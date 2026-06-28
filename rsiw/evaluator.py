@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 
 from .config import Settings
+from .events import bus as _bus
 from .llm.client import LLMClient
 from .llm import prompts as P
 from .llm.parsers import parse_evaluation
@@ -24,12 +25,14 @@ except ImportError:
     HAS_PIL = False
 
 try:
-    from stable_baselines3 import PPO
+    from stable_baselines3 import SAC
     HAS_SB3 = True
 except ImportError:
     HAS_SB3 = False
 
 log = logging.getLogger(__name__)
+
+_HIGH_REWARD_THRESHOLD = 5000.0
 
 
 def _encode_frame(frame: np.ndarray) -> bytes:
@@ -52,8 +55,9 @@ def _run_walking_rollouts(
     frames_per_eval: int,
     renders_dir: Path,
     run_tag: str,
-    obs_mode: str = "state",
-) -> tuple[dict[str, Any], list[bytes]]:
+    gen_num: int = 0,
+    difficulty_level: int = 0,
+) -> tuple[dict[str, Any], list[bytes], list[str]]:
     from .envs.walking_env import make_walking_eval_env  # noqa: PLC0415
 
     video_dir = str(renders_dir / run_tag / "video")
@@ -64,14 +68,12 @@ def _run_walking_rollouts(
         reward_code=reward_code,
         render_mode="rgb_array",
         video_folder=video_dir,
-        obs_mode=obs_mode,
     )
-    # Frames collected from the LAST portion of each episode ("last 10 seconds")
-    all_frames: list[bytes] = []
     ep_rewards: list[float] = []
+    ep_frames: list[list[bytes]] = []
     fall_count = 0
     distances: list[float] = []
-    # Render every ~50 steps; keep only a rolling window of the last _LAST_EP_FRAME_BUDGET
+    ep_terminated_list: list[bool] = []
     render_every = 50
 
     for ep in range(n_episodes):
@@ -80,9 +82,9 @@ def _run_walking_rollouts(
         ep_reward = 0.0
         step_count = 0
         done = False
-        ep_terminated = False  # True only when the ant's health check fails (actual fall)
+        ep_terminated = False
         start_x = float(env.unwrapped.data.qpos[0]) if hasattr(env, "unwrapped") else 0.0
-        rolling_frames: list[bytes] = []  # rolling buffer of last N rendered frames
+        rolling_frames: list[bytes] = []
 
         while not done:
             action, _ = model.predict(obs, deterministic=True)
@@ -91,51 +93,92 @@ def _run_walking_rollouts(
             done = terminated or truncated
             step_count += 1
             if terminated:
-                ep_terminated = True  # MuJoCo health check failed → genuine fall
+                ep_terminated = True
 
             if step_count % render_every == 0:
                 try:
                     frame = env.render()
                     if frame is not None:
                         rolling_frames.append(_encode_frame(frame))
-                        # Keep only last _LAST_EP_FRAME_BUDGET frames (≈ last 10 s)
                         if len(rolling_frames) > _LAST_EP_FRAME_BUDGET:
                             rolling_frames.pop(0)
                 except Exception:
                     pass
 
         ep_rewards.append(ep_reward)
-
-        # Merge last-portion frames into the global pool, evenly spread per episode
-        slots = max(0, frames_per_eval - len(all_frames))
-        if rolling_frames and slots > 0:
-            step = max(1, len(rolling_frames) // slots)
-            all_frames.extend(rolling_frames[i] for i in range(0, len(rolling_frames), step) if len(all_frames) < frames_per_eval)
+        ep_frames.append(rolling_frames)
+        ep_terminated_list.append(ep_terminated)
 
         try:
             end_x = float(env.unwrapped.data.qpos[0])
             dist = end_x - start_x
             distances.append(dist)
-            # Use terminated flag, not distance: negative dist means backward movement, not a fall
             fell = ep_terminated
             if fell:
                 fall_count += 1
             status = "FELL (health)" if fell else f"dist={dist:+.2f}m"
             print(f"reward={ep_reward:.1f}  {status}  steps={step_count}")
+            # Emit per-episode event
+            _bus.emit_evaluation_episode(
+                gen=gen_num,
+                difficulty=difficulty_level,
+                episode=ep + 1,
+                total_episodes=n_episodes,
+                metrics={
+                    "reward": round(ep_reward, 2),
+                    "distance": round(dist, 3),
+                    "fell": fell,
+                    "steps": step_count,
+                },
+            )
         except Exception:
             distances.append(0.0)
             print()
 
     env.close()
-    _save_frames(all_frames, renders_dir, run_tag)
+
+    # Select best episode by reward and send only its frames to Gemini
+    best_ep_idx = int(np.argmax(ep_rewards)) if ep_rewards else 0
+    best_frames = ep_frames[best_ep_idx] if ep_frames else []
+    best_reward = ep_rewards[best_ep_idx] if ep_rewards else 0.0
+    best_dist = distances[best_ep_idx] if distances else 0.0
+    best_fell = ep_terminated_list[best_ep_idx] if ep_terminated_list else False
+    ok(f"  Best episode: #{best_ep_idx + 1}  reward={best_reward:.1f}  dist={best_dist:+.2f}m  fell={best_fell}")
+
+    # Cap frames sent to Gemini
+    if len(best_frames) > frames_per_eval:
+        step = max(1, len(best_frames) // frames_per_eval)
+        best_frames = best_frames[::step][:frames_per_eval]
+
+    _save_frames(best_frames, renders_dir, run_tag)
 
     mean_reward = float(np.mean(ep_rewards)) if ep_rewards else 0.0
     mean_dist = float(np.mean(distances)) if distances else 0.0
     fall_rate = fall_count / max(1, n_episodes)
     clamped_dist = max(0.0, mean_dist)
-    # 1m of forward movement = full success (much more achievable than 5m in early training)
     success_rate = max(0.0, min(1.0, clamped_dist / 1.0))
     stability = max(0.0, 1.0 - fall_rate)
+
+    # Find top 2 episode videos by reward
+    sorted_indices = sorted(range(len(ep_rewards)), key=lambda i: ep_rewards[i], reverse=True)
+    top2_indices = sorted_indices[:2]
+    video_path_dir = Path(video_dir)
+    all_videos = sorted(video_path_dir.glob("*.mp4")) if video_path_dir.exists() else []
+    # Match videos to episodes by index ordering (RecordVideo names them sequentially)
+    top_video_paths: list[str] = []
+    for rank_idx, ep_idx in enumerate(top2_indices):
+        if ep_idx < len(all_videos):
+            top_video_paths.append(str(all_videos[ep_idx]))
+        elif all_videos:
+            top_video_paths.append(str(all_videos[min(rank_idx, len(all_videos) - 1)]))
+
+    if top_video_paths:
+        _bus.emit_videos_ready(
+            gen=gen_num,
+            difficulty=difficulty_level,
+            video_paths=top_video_paths,
+            episode_rewards=[ep_rewards[i] for i in top2_indices if i < len(ep_rewards)],
+        )
 
     return {
         "success_rate": round(success_rate, 3),
@@ -143,11 +186,14 @@ def _run_walking_rollouts(
         "fall_rate": round(fall_rate, 3),
         "forward_distance": round(clamped_dist, 3),
         "mean_reward": round(mean_reward, 3),
+        "best_episode_reward": round(best_reward, 3),
+        "best_episode_distance": round(best_dist, 3),
+        "best_episode_fell": best_fell,
         "failure_modes": ["fell"] * fall_count if fall_count else [],
         "promotion_recommendation": "hold",
         "confidence": 0.75,
         "gemini_visual_summary": "",
-    }, all_frames
+    }, best_frames, top_video_paths
 
 
 def _run_pickup_rollouts(
@@ -158,7 +204,9 @@ def _run_pickup_rollouts(
     frames_per_eval: int,
     renders_dir: Path,
     run_tag: str,
-) -> tuple[dict[str, Any], list[bytes]]:
+    gen_num: int = 0,
+    difficulty_level: int = 0,
+) -> tuple[dict[str, Any], list[bytes], list[str]]:
     from .envs.pickup_env import make_pickup_eval_env  # noqa: PLC0415
 
     video_dir = str(renders_dir / run_tag / "video")
@@ -174,9 +222,7 @@ def _run_pickup_rollouts(
     ep_rewards: list[float] = []
     successes = 0
     grasps = 0
-    # For real placement accuracy: track object-to-target distance at episode end
     final_placement_distances: list[float] = []
-    # Table surface z in Fetch is ~0.4; object is lifted when object_z > 0.43
     _TABLE_Z = 0.43
     frame_step = max(1, 100 // max(1, frames_per_eval))
 
@@ -196,12 +242,9 @@ def _run_pickup_rollouts(
             done = terminated or truncated
             step_count += 1
 
-            # is_success comes from Fetch info dict (not affected by FlattenObservation)
             if info.get("is_success", False):
                 ep_success = True
 
-            # Real grasp detection: object achieved_goal z > table surface
-            # Fetch populates info with achieved_goal when available; fall back to unwrapped
             try:
                 achieved = np.asarray(info.get("achieved_goal", []))
                 if len(achieved) >= 3 and float(achieved[2]) > _TABLE_Z:
@@ -223,18 +266,28 @@ def _run_pickup_rollouts(
         if ep_grasp:
             grasps += 1
 
-        # Real placement accuracy: distance from final object pos to target
         try:
             raw = env.unwrapped
-            # Fetch stores achieved_goal as object xyz in the latest obs
             achieved_goal = np.asarray(raw._get_obs()["achieved_goal"])
             desired_goal = np.asarray(raw._get_obs()["desired_goal"])
             dist = float(np.linalg.norm(achieved_goal - desired_goal))
             final_placement_distances.append(dist)
         except Exception:
-            final_placement_distances.append(1.0)  # pessimistic fallback
+            final_placement_distances.append(1.0)
 
         print(f"reward={ep_reward:.1f}  success={'YES' if ep_success else 'no'}  grasp={'YES' if ep_grasp else 'no'}")
+        _bus.emit_evaluation_episode(
+            gen=gen_num,
+            difficulty=difficulty_level,
+            episode=ep + 1,
+            total_episodes=n_episodes,
+            metrics={
+                "reward": round(ep_reward, 2),
+                "success": ep_success,
+                "grasped": ep_grasp,
+                "steps": step_count,
+            },
+        )
 
     env.close()
     _save_frames(all_frames, renders_dir, run_tag)
@@ -242,7 +295,6 @@ def _run_pickup_rollouts(
     success_rate = successes / max(1, n_episodes)
     grasp_rate = grasps / max(1, n_episodes)
     mean_reward = float(np.mean(ep_rewards)) if ep_rewards else 0.0
-    # placement_accuracy: fraction of episodes where final distance < 0.10 m
     placement_accuracy = (
         sum(1 for d in final_placement_distances if d < 0.10) / max(1, n_episodes)
     )
@@ -253,6 +305,25 @@ def _run_pickup_rollouts(
     if success_rate < 0.2:
         failure_modes.append("failed to place at target")
 
+    video_path_dir = Path(video_dir)
+    all_videos = sorted(video_path_dir.glob("*.mp4")) if video_path_dir.exists() else []
+    sorted_indices = sorted(range(len(ep_rewards)), key=lambda i: ep_rewards[i], reverse=True)
+    top2_indices = sorted_indices[:2]
+    top_video_paths: list[str] = []
+    for rank_idx, ep_idx in enumerate(top2_indices):
+        if ep_idx < len(all_videos):
+            top_video_paths.append(str(all_videos[ep_idx]))
+        elif all_videos:
+            top_video_paths.append(str(all_videos[min(rank_idx, len(all_videos) - 1)]))
+
+    if top_video_paths:
+        _bus.emit_videos_ready(
+            gen=gen_num,
+            difficulty=difficulty_level,
+            video_paths=top_video_paths,
+            episode_rewards=[ep_rewards[i] for i in top2_indices if i < len(ep_rewards)],
+        )
+
     return {
         "success_rate": round(success_rate, 3),
         "grasp_rate": round(grasp_rate, 3),
@@ -262,7 +333,7 @@ def _run_pickup_rollouts(
         "promotion_recommendation": "hold",
         "confidence": 0.75,
         "gemini_visual_summary": "",
-    }, all_frames
+    }, all_frames, top_video_paths
 
 
 def _save_frames(frames: list[bytes], renders_dir: Path, tag: str) -> None:
@@ -282,26 +353,30 @@ def evaluate_policy(
     built_world_path: str,
     settings: Settings,
     llm_client: LLMClient,
+    gen_num: int = 0,
+    difficulty_level: int = 0,
 ) -> EvaluationReport:
     if not HAS_SB3:
         raise RuntimeError("stable-baselines3 not installed")
 
     checkpoint = training_result.checkpoint_out
-    model = PPO.load(checkpoint)
+    model = SAC.load(checkpoint)
 
     run_tag = f"{template.template_id}_w{world_spec.world_version}_r{reward_spec.reward_version}"
     n_ep = settings.eval_episodes
     fpev = settings.frames_per_eval
 
     if template.template_id == "walking":
-        scalar_metrics, frames = _run_walking_rollouts(
-            model, built_world_path, reward_spec.code,
-            n_ep, fpev, settings.renders_dir, run_tag, settings.obs_mode,
-        )
-    else:
-        scalar_metrics, frames = _run_pickup_rollouts(
+        scalar_metrics, frames, top_videos = _run_walking_rollouts(
             model, built_world_path, reward_spec.code,
             n_ep, fpev, settings.renders_dir, run_tag,
+            gen_num=gen_num, difficulty_level=difficulty_level,
+        )
+    else:
+        scalar_metrics, frames, top_videos = _run_pickup_rollouts(
+            model, built_world_path, reward_spec.code,
+            n_ep, fpev, settings.renders_dir, run_tag,
+            gen_num=gen_num, difficulty_level=difficulty_level,
         )
 
     video_path = settings.renders_dir / run_tag / "video"
@@ -312,28 +387,76 @@ def evaluate_policy(
     if frames_dir.exists():
         ok(f"  Frames saved → {frames_dir} ({len(frames)} frames)")
 
-    substep("  Asking Gemini to evaluate rollout...")
-    prompt = P.visual_evaluation(
-        template_id=template.template_id,
-        scalar_metrics=scalar_metrics,
-        promotion_thresholds=template.promotion_thresholds,
-        n_episodes=n_ep,
-        difficulty_level=world_spec.difficulty_level,
-    )
+    best_reward = float(scalar_metrics.get("best_episode_reward", 0.0))
+    best_fell = bool(scalar_metrics.get("best_episode_fell", False))
     gemini_fallback = {
         "gemini_visual_summary": "Gemini evaluation unavailable — using scalar metrics only.",
         "promotion_recommendation": "hold",
         "failure_modes": [],
         "confidence": 0.5,
     }
-    try:
-        if frames:
-            gemini_raw = llm_client.generate_json_with_frames_raw(prompt, frames)
+
+    # High-reward fast path (walking): reward > 5k → only check upside-down, then promote
+    if template.template_id == "walking" and best_reward > _HIGH_REWARD_THRESHOLD:
+        substep(f"  High reward ({best_reward:.0f} > {_HIGH_REWARD_THRESHOLD:.0f}) — checking if upside down...")
+        prompt = P.upside_down_check(best_reward, best_fell)
+        try:
+            if frames and llm_client is not None:
+                gemini_raw = llm_client.generate_json_with_frames_raw(prompt, frames)
+            elif llm_client is not None:
+                gemini_raw = llm_client.generate_json(prompt)
+            else:
+                gemini_raw = gemini_fallback
+        except Exception as exc:
+            warn(f"  Upside-down check failed ({exc}) — using simulator fall flag only")
+            gemini_raw = gemini_fallback
+
+        upside_down = bool(gemini_raw.get("upside_down", False)) if llm_client is not None else False
+        if best_fell or upside_down:
+            gemini_raw = {
+                "gemini_visual_summary": gemini_raw.get(
+                    "gemini_visual_summary",
+                    "High reward but agent is upside down or fell — not promoting.",
+                ),
+                "is_walking": False,
+                "upside_down": True,
+                "promotion_recommendation": "hold",
+                "failure_modes": ["upside down or fell despite high reward"],
+                "confidence": 0.9,
+            }
+            warn("  High reward but upside down/fell — holding at current difficulty")
         else:
-            gemini_raw = llm_client.generate_json(prompt)
-    except Exception as exc:
-        warn(f"  Gemini visual evaluation failed ({exc}) — using scalar metrics only")
-        gemini_raw = gemini_fallback
+            gemini_raw = {
+                "gemini_visual_summary": gemini_raw.get(
+                    "gemini_visual_summary",
+                    f"Reward {best_reward:.0f} and agent is upright — promoting to next level.",
+                ),
+                "is_walking": True,
+                "upside_down": False,
+                "promotion_recommendation": "promote",
+                "failure_modes": [],
+                "confidence": 0.95,
+            }
+            ok(f"  High reward + upright — promoting to difficulty {world_spec.difficulty_level + 1}")
+    else:
+        substep("  Asking Gemini to evaluate rollout...")
+        prompt = P.visual_evaluation(
+            template_id=template.template_id,
+            scalar_metrics=scalar_metrics,
+            promotion_thresholds=template.promotion_thresholds,
+            n_episodes=n_ep,
+            difficulty_level=world_spec.difficulty_level,
+        )
+        try:
+            if frames and llm_client is not None:
+                gemini_raw = llm_client.generate_json_with_frames_raw(prompt, frames)
+            elif llm_client is not None:
+                gemini_raw = llm_client.generate_json(prompt)
+            else:
+                gemini_raw = gemini_fallback
+        except Exception as exc:
+            warn(f"  Gemini visual evaluation failed ({exc}) — using scalar metrics only")
+            gemini_raw = gemini_fallback
 
     # Scalar metrics are authoritative; Gemini only provides qualitative assessment
     report = parse_evaluation(

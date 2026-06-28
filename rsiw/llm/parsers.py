@@ -80,6 +80,22 @@ def parse_evaluation(
     confidence = float(gemini_raw.get("confidence", 0.7))
     failure_modes: list[str] = list(gemini_raw.get("failure_modes", []))
 
+    # For walking: Gemini's is_walking verdict can block promotion
+    is_walking = gemini_raw.get("is_walking", True)
+    if template_id == "walking" and is_walking is False and recommendation == "promote":
+        recommendation = "hold"
+        log.info("Blocked promotion: Gemini determined agent is not walking (toppled/stationary)")
+        if "toppled or stationary — not walking" not in failure_modes:
+            failure_modes.append("toppled or stationary — not walking")
+
+    # Also block promotion if the best episode ended in a fall
+    best_fell = scalar_metrics.get("best_episode_fell", False)
+    if template_id == "walking" and best_fell and recommendation == "promote":
+        recommendation = "hold"
+        log.info("Blocked promotion: best episode ended in a fall")
+        if "best episode fell" not in failure_modes:
+            failure_modes.append("best episode fell")
+
     # All numbers come from the actual rollout scalars
     success_rate = float(scalar_metrics.get("success_rate", 0.0))
     if template_id == "walking":
@@ -88,6 +104,8 @@ def parse_evaluation(
             "fall_rate": float(scalar_metrics.get("fall_rate", 0.0)),
             "forward_distance": float(scalar_metrics.get("forward_distance", 0.0)),
             "mean_reward": float(scalar_metrics.get("mean_reward", 0.0)),
+            "best_episode_reward": float(scalar_metrics.get("best_episode_reward", 0.0)),
+            "best_episode_distance": float(scalar_metrics.get("best_episode_distance", 0.0)),
         }
     else:
         metrics = {

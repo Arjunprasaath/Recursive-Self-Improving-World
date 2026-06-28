@@ -8,15 +8,11 @@ from typing import Any
 
 WORLD_ARTIFACT_GRAMMAR = {
     "walking": {
-        "allowed_types": ["flat_patch", "bumpy_patch", "ramp", "step", "stairs", "narrow_passage", "gap"],
+        "allowed_types": ["flat_patch", "bumpy_patch", "ramp"],
         "type_params": {
             "flat_patch": {"length": "float 2-20"},
-            "bumpy_patch": {"length": "float 2-15", "amplitude": "float 0.01-0.08"},
-            "ramp": {"length": "float 1-4", "height": "float 0.1-0.4"},
-            "step": {"height": "float 0.02-0.12", "x_pos": "float 2-20"},
-            "stairs": {"count": "int 2-6", "step_height": "float 0.02-0.08", "step_depth": "float 0.3-0.6"},
-            "narrow_passage": {"width": "float 0.5-1.2", "length": "float 1-4"},
-            "gap": {"width": "float 0.15-0.35"},
+            "bumpy_patch": {"length": "float 2-15", "amplitude": "float 0.01-0.06"},
+            "ramp": {"length": "float 1-5", "height": "float 0.05-0.30"},
         },
     },
     "pickup": {
@@ -60,10 +56,11 @@ def world_design(
         if reward_phase_name
         else ""
     )
+    max_diff = 2 if template_id == "walking" else 4
     return f"""You are a reinforcement-learning world designer.
 Design a MuJoCo-compatible world for the '{template_id}' task template.
 
-Difficulty level: {difficulty_level} / 4  (0=easiest, 4=hardest)
+Difficulty level: {difficulty_level} / {max_diff}  (0=easiest, {max_diff}=hardest)
 World version: {world_version}
 Curriculum goal: {curriculum_goal}
 Promotion thresholds: {json.dumps(promotion_thresholds)}
@@ -89,20 +86,16 @@ Return a single JSON object matching this schema exactly:
 }}
 
 Rules:
-- Match difficulty to the curriculum goal (difficulty 0 = very easy, difficulty 4 = very hard).
-- For walking: place the FIRST non-flat terrain artifact very close to spawn
-  (x in [0.5, 2.0]). Do NOT start challenges far away.
-- For walking: keep artifacts on the main path near y=0, and increase x gradually.
-- For walking: if world_version > 0, you MUST include at least one non-flat artifact
-  (bumpy_patch/ramp/step/stairs/narrow_passage/gap). Flat-only worlds are invalid.
-- For walking: terrain changes must be significant and on the main path, not tiny corner tweaks.
-  Example minimums: bumpy_patch length>=8 and amplitude>=0.02 OR ramp height>=0.12.
+- Match difficulty to the curriculum goal.
+- For walking: there are exactly 3 levels (0/1/2):
+  * Level 0: flat_patch only — basic flat ground.
+  * Level 1: bumpy_patch (stones) — length >= 8, amplitude 0.02-0.04, placed on forward path near spawn.
+  * Level 2: ramp (slopes) — one or two ramps, height 0.15-0.25, placed close to spawn on forward path.
+- For walking: place terrain artifacts close to spawn (starting x in [0.5, 2.0]).
+- For walking: keep artifacts on the main path near y=0.
 - For pickup: always include table_scene AND object_set AND target_zone.
-- For pickup: the object_set MUST specify shape (cube|cylinder|sphere), color (red|blue|green|yellow|purple|orange),
-  size (small|medium|large), and position_mode (center|varied|random).
-- For pickup: vary the object appearance with difficulty (e.g. difficulty 0 → red cube medium,
-  difficulty 1 → blue cube, difficulty 2 → green cylinder, difficulty 3-4 → small sphere).
-- For pickup: reduce target_zone radius as difficulty increases (0.18 at diff 0, down to 0.05 at diff 4).
+- For pickup: the object_set MUST specify shape, color, size, and position_mode.
+- For pickup: vary object appearance with difficulty; reduce target_zone radius as difficulty increases.
 - Return valid JSON only, no markdown.
 """
 
@@ -159,7 +152,7 @@ What THIS reward function MUST focus on:
 The phase above is the SINGLE most important constraint.
 Do NOT deviate from it — the curriculum depends on it.
 """
-    return f"""You are an RL reward engineer designing a reward function for a PPO agent.
+    return f"""You are an RL reward engineer designing a reward function for a SAC agent.
 
 Template: {template_id}
 Difficulty: {difficulty_level} / 4
@@ -190,10 +183,13 @@ FOR WALKING TEMPLATE (mandatory):
 - Include a forward-progress term using ONE of:
   obs.get('reward_forward', ...), obs.get('x_velocity', ...), obs.get('forward_reward', ...).
 - Include a control-effort penalty using obs.get('reward_ctrl', ...), with a negative effect.
+- CRITICAL: add a topple penalty — if info.get('is_healthy', True) is False, apply -10.0 penalty.
+  This is especially important for levels with stones and slopes.
 - Use at least 2 named components with numeric weights, e.g.:
   forward_term = 2.0 * ...
   control_penalty = 0.5 * ...
-  total_reward = forward_term + control_penalty + ...
+  topple_penalty = -10.0 if not info.get('is_healthy', True) else 0.0
+  total_reward = forward_term + control_penalty + topple_penalty
 
 FOR PICKUP TEMPLATE (mandatory):
 - obs dict keys: 'observation' (25-dim numpy array), 'achieved_goal' (3-dim: object xyz),
@@ -244,9 +240,10 @@ Repair requirements:
 - Keep the same function signature: compute_reward(obs: dict, info: dict) -> float
 - Replace any obs['key'] with obs.get('key', default)
 - Replace any math.max/math.min with built-in max/min
-- For walking, ensure both:
+- For walking, ensure all of:
   1) explicit forward-progress term from reward_forward/x_velocity/forward_reward
   2) explicit control penalty from reward_ctrl
+  3) topple penalty: -10.0 if not info.get('is_healthy', True) else 0.0
 - Use named weighted components and return float(total_reward)
 
 Return JSON:
@@ -254,6 +251,23 @@ Return JSON:
   "code": "<corrected function as string>",
   "allowed_inputs": {json.dumps(allowed_inputs)},
   "rationale": "<what was fixed>"
+}}
+"""
+
+
+def upside_down_check(best_episode_reward: float, best_episode_fell: bool) -> str:
+    return f"""You are checking whether a HalfCheetah locomotion agent is upside down.
+
+The attached frames are from the BEST episode (reward={best_episode_reward:.1f}).
+Simulator reports episode ended in fall/termination: {best_episode_fell}
+
+Reward is very high (>5000), so the agent is performing well. Your ONLY job:
+determine if the agent is UPSIDE DOWN (toppled on its back or side) in these frames.
+
+Return ONLY this JSON:
+{{
+  "upside_down": <true if the body is flipped/toppled on back or side, false if upright>,
+  "gemini_visual_summary": "<one sentence: upright and running, or upside down/toppled>"
 }}
 """
 
@@ -278,40 +292,49 @@ def visual_evaluation(
             '- "rollback" → arm shows no directed movement toward the object in ANY frame AND difficulty > 0'
         )
     else:
-        task_desc = "a locomotion agent (HalfCheetah) moving across terrain"
+        task_desc = "a locomotion agent (HalfCheetah) moving across terrain (3 levels: flat, stones, slopes)"
         visual_guide = (
-            "- Describe what you SEE: posture, forward movement, gait quality, falls.\n"
-            "- Note whether the body is upright and moving forward or collapsed on the ground."
+            "- These frames are from the BEST performing episode (highest reward).\n"
+            "- Describe what you SEE: is the agent actively WALKING/RUNNING forward?\n"
+            "- Check: is the body upright with legs moving, or has it toppled/collapsed on its side?\n"
+            "- Check: is the agent making real forward progress, or is it stationary/vibrating in place?\n"
+            "- A toppled agent lying flat or an agent not moving forward is a FAILURE — it has NOT passed.\n"
+            "- On stones/slopes, check if the agent traverses the terrain without falling over."
         )
         promotion_guide = (
-            '- "promote"  → agent visually walks forward with an upright body AND scalars meet thresholds\n'
-            '- "hold"     → agent is upright / partially moving / gait improving — continue training\n'
-            '- "rollback" → agent\'s torso is flat on the ground in EVERY frame AND difficulty > 0'
+            '- "promote"  → agent is clearly WALKING FORWARD with an upright body across the terrain '
+            'AND best_episode_fell is false AND scalars meet thresholds. '
+            'A toppled or stationary agent MUST NOT be promoted.\n'
+            '- "hold"     → agent shows some forward movement but gait is unstable or inconsistent\n'
+            '- "rollback" → agent has toppled (lying on side/back), is stationary, or makes no forward progress'
         )
 
+    max_diff = 2 if template_id == "walking" else 4
     return f"""You are an RL agent evaluator reviewing rollout footage from a PPO agent.
-The attached frames show the agent ({task_desc}) during evaluation episodes.
+The attached frames show the BEST PERFORMING EPISODE (highest reward) of the SAC-trained agent ({task_desc}).
 
 Template: {template_id}
-Difficulty: {difficulty_level} / 4
-Episodes: {n_episodes}
+Difficulty: {difficulty_level} / {max_diff}
+Total episodes evaluated: {n_episodes}
 Promotion thresholds: {json.dumps(promotion_thresholds, indent=2)}
 
 Measured rollout scalars (ground-truth from simulator — do NOT contradict these numbers):
 {json.dumps(scalar_metrics, indent=2)}
 
-Your job: use the FRAMES to provide a qualitative description and a promotion recommendation.
-Do NOT output numbers — the simulator already measured those accurately.
+Your job: use the FRAMES to determine if the agent has PASSED this level.
+An agent passes ONLY if it is actively walking/running forward with an upright body.
+An agent that has toppled, collapsed, or is stationary has FAILED regardless of reward numbers.
 
 Visual inspection guide:
 {visual_guide}
 
-Promotion guide:
+Promotion decision:
 {promotion_guide}
 
 Return ONLY this JSON (no markdown, no extra keys):
 {{
-  "gemini_visual_summary": "<2-3 sentences describing what you SEE>",
+  "gemini_visual_summary": "<2-3 sentences: what you SEE in the best episode frames>",
+  "is_walking": <true if agent is upright and moving forward, false if toppled/stationary>,
   "failure_modes": ["<observed failure mode>", ...],
   "promotion_recommendation": "promote|hold|rollback",
   "confidence": <fraction 0-1>

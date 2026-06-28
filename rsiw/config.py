@@ -29,7 +29,6 @@ class Settings:
     ppo_total_timesteps: int
     ppo_n_envs: int
     ppo_device: str
-    obs_mode: str
     eval_episodes: int
     frames_per_eval: int
 
@@ -70,10 +69,9 @@ def load_settings(project_root: Path | None = None) -> Settings:
         max_world_generations=int(os.environ.get("RSIW_MAX_WORLD_GENERATIONS", "5")),
         max_world_repair_attempts=int(os.environ.get("RSIW_MAX_WORLD_REPAIRS", "2")),
         max_reward_repair_attempts=int(os.environ.get("RSIW_MAX_REWARD_REPAIRS", "1")),
-        ppo_total_timesteps=int(os.environ.get("RSIW_PPO_TIMESTEPS", "100000")),
+        ppo_total_timesteps=int(os.environ.get("RSIW_PPO_TIMESTEPS", "30000")),
         ppo_n_envs=int(os.environ.get("RSIW_PPO_N_ENVS", "10")),
-        ppo_device=os.environ.get("RSIW_PPO_DEVICE", "auto").lower(),
-        obs_mode=os.environ.get("RSIW_OBS_MODE", "state").lower(),
+        ppo_device=os.environ.get("RSIW_PPO_DEVICE", "gpu").lower(),
         eval_episodes=int(os.environ.get("RSIW_EVAL_EPISODES", "5")),
         frames_per_eval=int(os.environ.get("RSIW_FRAMES_PER_EVAL", "20")),
     )

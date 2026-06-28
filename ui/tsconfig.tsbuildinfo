@@ -1,0 +1,1 @@
+{"root":["./src/App.tsx","./src/main.tsx","./src/components/FlowTimeline.tsx","./src/components/GenerationHeader.tsx","./src/components/PhaseCard.tsx","./src/components/PhaseContent.tsx","./src/components/TrainingChart.tsx","./src/components/VideoPanel.tsx","./src/hooks/usePipeline.ts","./src/types/events.ts"],"version":"5.9.3"}

@@ -84,79 +84,25 @@ class WorldGenerator:
 
     @staticmethod
     def _enforce_progressive_artifacts(spec: WorldSpec) -> WorldSpec:
-        """Guarantee visible world evolution for walking worlds.
-
-        Enforces significant, central-path terrain changes (not tiny corner edits).
-        If Gemini output is too weak/flat, auto-upgrades artifacts to meaningful
-        progression profiles.
-        """
+        """Guarantee correct terrain for each difficulty level in walking worlds."""
         if spec.template_id != "walking":
             return spec
-        if spec.world_version <= 0:
-            return spec
 
-        stage = min(max(spec.difficulty_level, spec.world_version), 4)
+        diff = spec.difficulty_level
+        has_bumpy = any(a.type == "bumpy_patch" for a in spec.artifacts)
+        has_ramp = any(a.type == "ramp" for a in spec.artifacts)
 
-        def _ensure_bumpy(length: float, amplitude: float) -> None:
-            for art in spec.artifacts:
-                if art.type == "bumpy_patch":
-                    art.params["length"] = max(length, float(art.params.get("length", 0.0)))
-                    art.params["amplitude"] = max(amplitude, float(art.params.get("amplitude", 0.0)))
-                    return
+        if diff == 1 and not has_bumpy:
             spec.artifacts.append(
-                ArtifactSpec(
-                    type="bumpy_patch",
-                    params={"length": length, "amplitude": amplitude},
-                    purpose="Global unevenness along main traversal path.",
-                )
+                ArtifactSpec("bumpy_patch", {"length": 10.0, "amplitude": 0.03},
+                             "stones on the forward path")
+            )
+        elif diff >= 2 and not has_ramp:
+            spec.artifacts.append(
+                ArtifactSpec("ramp", {"length": 3.0, "height": 0.20},
+                             "slope on the forward path")
             )
 
-        def _ensure_ramp(length: float, height: float) -> None:
-            for art in spec.artifacts:
-                if art.type == "ramp":
-                    art.params["length"] = max(length, float(art.params.get("length", 0.0)))
-                    art.params["height"] = max(height, float(art.params.get("height", 0.0)))
-                    return
-            spec.artifacts.append(
-                ArtifactSpec(
-                    type="ramp",
-                    params={"length": length, "height": height},
-                    purpose="Large central incline affecting primary trajectory.",
-                )
-            )
-
-        def _ensure_stairs(count: int, step_height: float, step_depth: float) -> None:
-            for art in spec.artifacts:
-                if art.type == "stairs":
-                    art.params["count"] = max(count, int(art.params.get("count", 0)))
-                    art.params["step_height"] = max(step_height, float(art.params.get("step_height", 0.0)))
-                    art.params["step_depth"] = max(step_depth, float(art.params.get("step_depth", 0.0)))
-                    return
-            spec.artifacts.append(
-                ArtifactSpec(
-                    type="stairs",
-                    params={"count": count, "step_height": step_height, "step_depth": step_depth},
-                    purpose="Repeated elevation changes across the central route.",
-                )
-            )
-
-        # Stage profiles force meaningful, visible differences generation-to-generation.
-        if stage == 1:
-            _ensure_bumpy(length=10.0, amplitude=0.025)
-        elif stage == 2:
-            _ensure_bumpy(length=10.0, amplitude=0.03)
-            _ensure_ramp(length=3.0, height=0.16)
-        elif stage == 3:
-            _ensure_bumpy(length=12.0, amplitude=0.035)
-            _ensure_ramp(length=3.0, height=0.20)
-            _ensure_stairs(count=3, step_height=0.03, step_depth=0.40)
-        else:
-            _ensure_bumpy(length=12.0, amplitude=0.04)
-            _ensure_ramp(length=3.5, height=0.22)
-            _ensure_stairs(count=4, step_height=0.035, step_depth=0.40)
-
-        if spec.rationale:
-            spec.rationale += " Auto-adjusted to enforce significant terrain progression."
         return spec
 
     @staticmethod
@@ -171,30 +117,27 @@ class WorldGenerator:
             ]
         else:
             goals = [
-                "move stably on flat terrain",
-                "handle mild unevenness",
-                "handle ramps and steps",
-                "handle narrow passages",
-                "handle mixed traversal",
+                "run forward on flat terrain",
+                "navigate through stones/bumps without toppling",
+                "walk up and down slopes while staying upright",
             ]
         return goals[min(difficulty_level, len(goals) - 1)]
 
     @staticmethod
     def _walking_artifacts(difficulty_level: int) -> list[ArtifactSpec]:
         levels = [
-            [ArtifactSpec("flat_patch", {"length": 8.0}, "base terrain")],
-            [ArtifactSpec("bumpy_patch", {"length": 6.0, "amplitude": 0.02}, "mild terrain")],
+            # Level 0: flat terrain — learn basic forward gait
+            [ArtifactSpec("flat_patch", {"length": 10.0}, "flat ground for learning basic gait")],
+            # Level 1: stones/bumps — navigate uneven terrain
             [
-                ArtifactSpec("ramp", {"length": 2.0, "height": 0.2}, "incline"),
-                ArtifactSpec("step", {"height": 0.04, "x_pos": 8.0}, "elevation change"),
+                ArtifactSpec("flat_patch", {"length": 2.0}, "short lead-in before stones"),
+                ArtifactSpec("bumpy_patch", {"length": 10.0, "amplitude": 0.03}, "stones on the path"),
             ],
+            # Level 2: slopes/ramps — climb and descend inclines
             [
-                ArtifactSpec("stairs", {"count": 3, "step_height": 0.04, "step_depth": 0.4}, "multi-step"),
-                ArtifactSpec("narrow_passage", {"width": 0.9, "length": 2.0}, "precision walking"),
-            ],
-            [
-                ArtifactSpec("gap", {"width": 0.25}, "gap traversal"),
-                ArtifactSpec("bumpy_patch", {"length": 5.0, "amplitude": 0.03}, "mixed terrain"),
+                ArtifactSpec("flat_patch", {"length": 2.0}, "short lead-in"),
+                ArtifactSpec("ramp", {"length": 3.0, "height": 0.20}, "uphill slope"),
+                ArtifactSpec("ramp", {"length": 3.0, "height": 0.15}, "second slope"),
             ],
         ]
         return levels[min(difficulty_level, len(levels) - 1)]

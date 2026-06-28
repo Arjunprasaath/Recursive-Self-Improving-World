@@ -1,0 +1,84 @@
+@import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Share+Tech+Mono&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root { color-scheme: light; }
+
+  html, body, #root { height: 100%; }
+
+  body {
+    background-color: #f0ece0;
+    /* pixel dot-grid background */
+    background-image: radial-gradient(circle, #c8bfa0 1px, transparent 1px);
+    background-size: 20px 20px;
+  }
+
+  /* Custom scrollbar */
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: #f0ece0; border-left: 2px solid #c8bfa0; }
+  ::-webkit-scrollbar-thumb { background: #1a5cff; border: 2px solid #c8bfa0; }
+  ::-webkit-scrollbar-thumb:hover { background: #1a1207; }
+}
+
+@layer components {
+  /* Pixel border utility */
+  .px-box {
+    @apply border-3 border-px-ink bg-px-paper;
+    box-shadow: 4px 4px 0 0 #1a1207;
+  }
+
+  .px-box-blue {
+    @apply border-3 border-px-blue bg-px-paper;
+    box-shadow: 4px 4px 0 0 #1a5cff;
+  }
+
+  .px-box-green {
+    @apply border-3 border-px-green bg-px-paper;
+    box-shadow: 4px 4px 0 0 #00b86e;
+  }
+
+  .px-box-red {
+    @apply border-3 border-px-red bg-px-paper;
+    box-shadow: 4px 4px 0 0 #e8003a;
+  }
+
+  .px-box-yellow {
+    @apply border-3 border-px-yellow bg-px-paper;
+    box-shadow: 4px 4px 0 0 #f5c400;
+  }
+
+  .px-box-purple {
+    @apply border-3 border-px-purple bg-px-paper;
+    box-shadow: 4px 4px 0 0 #9000d4;
+  }
+
+  .px-btn {
+    @apply border-3 border-px-ink bg-px-blue text-white font-pixel text-xs px-4 py-2 cursor-pointer;
+    box-shadow: 4px 4px 0 0 #1a1207;
+    transition: transform 0.05s, box-shadow 0.05s;
+    image-rendering: pixelated;
+  }
+
+  .px-btn:hover:not(:disabled) {
+    transform: translate(2px, 2px);
+    box-shadow: 2px 2px 0 0 #1a1207;
+  }
+
+  .px-btn:active:not(:disabled) {
+    transform: translate(4px, 4px);
+    box-shadow: 0px 0px 0 0 #1a1207;
+  }
+
+  .px-btn:disabled {
+    @apply bg-px-border text-px-muted cursor-not-allowed;
+    box-shadow: 4px 4px 0 0 #c8bfa0;
+  }
+
+  .px-tag {
+    @apply border-2 border-px-ink font-mono text-xs px-2 py-0.5 inline-block;
+    box-shadow: 2px 2px 0 0 #1a1207;
+  }
+}
