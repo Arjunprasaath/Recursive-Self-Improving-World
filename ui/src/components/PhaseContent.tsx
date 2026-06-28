@@ -217,11 +217,17 @@ function SACTrainingContent({ phase }: { phase: PhaseState; generation: number; 
 
   let device = 'GPU'
   let ckptLabel = 'FRESH MODEL'
+  let isResume = false
   for (const ev of phase.outputs) {
     if (ev.data.device) { device = String(ev.data.device).toUpperCase(); break }
   }
   for (const ev of phase.outputs) {
-    if (ev.data.checkpoint_label) { ckptLabel = String(ev.data.checkpoint_label).toUpperCase(); break }
+    if (ev.data.checkpoint_label) {
+      const raw = String(ev.data.checkpoint_label)
+      isResume = raw.toLowerCase().startsWith('resuming')
+      ckptLabel = isResume ? 'RESUMED' : 'FRESH MODEL'
+      break
+    }
   }
 
   return (
@@ -231,7 +237,7 @@ function SACTrainingContent({ phase }: { phase: PhaseState; generation: number; 
         <PxTag text={`DEVICE:${device}`} color="blue" />
         <PxTag text="BATCH:4096" color="muted" />
         <PxTag text="30K STEPS" color="muted" />
-        <PxTag text={ckptLabel} color={ckptLabel === 'FRESH MODEL' ? 'muted' : 'purple'} />
+        <PxTag text={ckptLabel} color={isResume ? 'purple' : 'muted'} />
       </div>
 
       {/* Progress only — no reward chart */}

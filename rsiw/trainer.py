@@ -40,7 +40,12 @@ def _resolve_device(device_raw: str) -> str:
 
 
 class _ProgressCallback(_BaseCallback):  # type: ignore[misc]
-    """Emits training_progress events every `emit_every` steps."""
+    """Emits training_progress events every `emit_every` steps.
+
+    Always reports progress relative to the *start* of this training run so
+    that resumed checkpoints don't cause the counter to begin at 30000/30000
+    or exceed 100%.
+    """
 
     def __init__(self, total_timesteps: int, gen_num: int, difficulty_level: int,
                  emit_every: int = 2000) -> None:
@@ -49,13 +54,20 @@ class _ProgressCallback(_BaseCallback):  # type: ignore[misc]
         self.gen_num = gen_num
         self.difficulty_level = difficulty_level
         self.emit_every = emit_every
-        self._last_emitted = 0
+        self._start_timestep: int = 0
+        self._last_elapsed: int = 0
+
+    def _on_training_start(self) -> None:
+        # Capture the absolute step count at the beginning of this run so we
+        # can report elapsed steps (0 → total_timesteps) regardless of whether
+        # we resumed from a checkpoint.
+        self._start_timestep = self.num_timesteps
+        self._last_elapsed = 0
 
     def _on_step(self) -> bool:
-        step = self.num_timesteps
-        if step - self._last_emitted >= self.emit_every:
-            self._last_emitted = step
-            # Try to get mean reward from the eval callback if present
+        elapsed = self.num_timesteps - self._start_timestep
+        if elapsed - self._last_elapsed >= self.emit_every:
+            self._last_elapsed = elapsed
             mean_reward = 0.0
             for cb in (self.parent.callbacks if self.parent else []):
                 if hasattr(cb, "last_mean_reward"):
@@ -64,7 +76,7 @@ class _ProgressCallback(_BaseCallback):  # type: ignore[misc]
             _bus.emit_training_progress(
                 gen=self.gen_num,
                 difficulty=self.difficulty_level,
-                timestep=step,
+                timestep=elapsed,
                 total_timesteps=self.total_timesteps,
                 mean_reward=mean_reward,
             )

@@ -33,6 +33,49 @@ except ImportError:
 log = logging.getLogger(__name__)
 
 _HIGH_REWARD_THRESHOLD = 5000.0
+_MIN_VIDEO_DURATION_S = 2.0   # only surface videos longer than this
+
+
+def _mp4_duration_seconds(path: Path) -> float:
+    """Parse the MP4 mvhd box to get duration without any external library.
+    Returns 0.0 on any failure (corrupt / incomplete file)."""
+    try:
+        data = path.read_bytes()
+        i = 0
+        while i < len(data) - 8:
+            box_size = int.from_bytes(data[i:i+4], "big")
+            box_type = data[i+4:i+8]
+            if box_size < 8:
+                break
+            if box_type == b"moov":
+                # Recurse into moov
+                j = i + 8
+                while j < i + box_size - 8:
+                    sub_size = int.from_bytes(data[j:j+4], "big")
+                    sub_type = data[j+4:j+8]
+                    if sub_size < 8:
+                        break
+                    if sub_type == b"mvhd":
+                        version = data[j+8]
+                        if version == 1:
+                            timescale = int.from_bytes(data[j+28:j+32], "big")
+                            duration  = int.from_bytes(data[j+32:j+40], "big")
+                        else:
+                            timescale = int.from_bytes(data[j+20:j+24], "big")
+                            duration  = int.from_bytes(data[j+24:j+28], "big")
+                        return duration / timescale if timescale > 0 else 0.0
+                    j += sub_size
+            i += box_size
+    except Exception:
+        pass
+    return 0.0
+
+
+def _usable_videos(video_dir: Path) -> list[Path]:
+    """Return MP4s from video_dir whose duration exceeds the minimum threshold,
+    sorted by filename (which matches RecordVideo's episode ordering)."""
+    candidates = sorted(video_dir.glob("*.mp4")) if video_dir.exists() else []
+    return [p for p in candidates if _mp4_duration_seconds(p) >= _MIN_VIDEO_DURATION_S]
 
 
 def _encode_frame(frame: np.ndarray) -> bytes:
@@ -159,25 +202,25 @@ def _run_walking_rollouts(
     success_rate = max(0.0, min(1.0, clamped_dist / 1.0))
     stability = max(0.0, 1.0 - fall_rate)
 
-    # Find top 2 episode videos by reward
+    # Find top 2 episode videos by reward — only use videos longer than the minimum duration
     sorted_indices = sorted(range(len(ep_rewards)), key=lambda i: ep_rewards[i], reverse=True)
-    top2_indices = sorted_indices[:2]
-    video_path_dir = Path(video_dir)
-    all_videos = sorted(video_path_dir.glob("*.mp4")) if video_path_dir.exists() else []
-    # Match videos to episodes by index ordering (RecordVideo names them sequentially)
+    usable = _usable_videos(Path(video_dir))
+    # Match usable videos to episode indices (RecordVideo creates one file per episode in order)
     top_video_paths: list[str] = []
-    for rank_idx, ep_idx in enumerate(top2_indices):
-        if ep_idx < len(all_videos):
-            top_video_paths.append(str(all_videos[ep_idx]))
-        elif all_videos:
-            top_video_paths.append(str(all_videos[min(rank_idx, len(all_videos) - 1)]))
+    top_video_rewards: list[float] = []
+    for ep_idx in sorted_indices:
+        if len(top_video_paths) >= 2:
+            break
+        if ep_idx < len(usable):
+            top_video_paths.append(str(usable[ep_idx]))
+            top_video_rewards.append(ep_rewards[ep_idx])
 
     if top_video_paths:
         _bus.emit_videos_ready(
             gen=gen_num,
             difficulty=difficulty_level,
             video_paths=top_video_paths,
-            episode_rewards=[ep_rewards[i] for i in top2_indices if i < len(ep_rewards)],
+            episode_rewards=top_video_rewards,
         )
 
     return {
@@ -305,23 +348,23 @@ def _run_pickup_rollouts(
     if success_rate < 0.2:
         failure_modes.append("failed to place at target")
 
-    video_path_dir = Path(video_dir)
-    all_videos = sorted(video_path_dir.glob("*.mp4")) if video_path_dir.exists() else []
     sorted_indices = sorted(range(len(ep_rewards)), key=lambda i: ep_rewards[i], reverse=True)
-    top2_indices = sorted_indices[:2]
+    usable = _usable_videos(Path(video_dir))
     top_video_paths: list[str] = []
-    for rank_idx, ep_idx in enumerate(top2_indices):
-        if ep_idx < len(all_videos):
-            top_video_paths.append(str(all_videos[ep_idx]))
-        elif all_videos:
-            top_video_paths.append(str(all_videos[min(rank_idx, len(all_videos) - 1)]))
+    top_video_rewards: list[float] = []
+    for ep_idx in sorted_indices:
+        if len(top_video_paths) >= 2:
+            break
+        if ep_idx < len(usable):
+            top_video_paths.append(str(usable[ep_idx]))
+            top_video_rewards.append(ep_rewards[ep_idx])
 
     if top_video_paths:
         _bus.emit_videos_ready(
             gen=gen_num,
             difficulty=difficulty_level,
             video_paths=top_video_paths,
-            episode_rewards=[ep_rewards[i] for i in top2_indices if i < len(ep_rewards)],
+            episode_rewards=top_video_rewards,
         )
 
     return {
